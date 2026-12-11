@@ -1,0 +1,126 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function signedIn() {
+      return request.auth != null;
+    }
+
+    function campusUser() {
+      return signedIn()
+        && request.auth.token.email_verified == true
+        && request.auth.token.campusAuthorized == true;
+    }
+
+    function ownsListing() {
+      return campusUser() && resource.data.ownerUid == request.auth.uid;
+    }
+
+    function chatRental(requestId) {
+      return get(/databases/$(database)/documents/rentalRequests/$(requestId)).data;
+    }
+
+    function chatParticipant(requestId) {
+      return campusUser() && (
+        chatRental(requestId).ownerUid == request.auth.uid
+        || chatRental(requestId).renterUid == request.auth.uid
+      );
+    }
+
+    match /listings/{listingId} {
+      allow get, list: if campusUser() && (
+        (resource.data.status == 'published' && resource.data.available == true)
+        || resource.data.ownerUid == request.auth.uid
+      );
+
+      allow create: if campusUser()
+        && request.resource.data.ownerUid == request.auth.uid
+        && request.resource.data.keys().hasOnly([
+          'ownerUid', 'ownerName', 'ownerPhoto', 'title', 'description', 'category',
+          'dailyPrice', 'deposit', 'condition', 'pickupArea', 'campus', 'images',
+          'available', 'minDays', 'maxDays', 'status', 'createdAt', 'updatedAt', 'photosIllustrative', 'demo'
+        ])
+        && request.resource.data.title is string
+        && request.resource.data.title.size() >= 3
+        && request.resource.data.title.size() <= 90
+        && request.resource.data.description is string
+        && request.resource.data.description.size() <= 1200
+        && request.resource.data.dailyPrice is int
+        && request.resource.data.dailyPrice > 0
+        && request.resource.data.dailyPrice <= 100000
+        && request.resource.data.deposit is int
+        && request.resource.data.deposit >= 0
+        && request.resource.data.deposit <= 500000
+        && request.resource.data.images is list
+        && request.resource.data.images.size() >= 1
+        && request.resource.data.images.size() <= 5
+        && request.resource.data.status in ['published', 'draft'];
+
+      allow update: if ownsListing()
+        && request.resource.data.ownerUid == resource.data.ownerUid
+        && request.resource.data.createdAt == resource.data.createdAt
+        && request.resource.data.dailyPrice is int
+        && request.resource.data.dailyPrice > 0
+        && request.resource.data.dailyPrice <= 100000
+        && request.resource.data.deposit is int
+        && request.resource.data.deposit >= 0
+        && request.resource.data.deposit <= 500000
+        && request.resource.data.status in ['published', 'draft', 'unavailable'];
+
+      allow delete: if false;
+    }
+
+    match /rentalRequests/{requestId} {
+      allow get, list: if campusUser()
+        && (resource.data.ownerUid == request.auth.uid || resource.data.renterUid == request.auth.uid);
+      // All creation, pricing, overlap checks, and status transitions run in trusted functions.
+      allow create, update, delete: if false;
+    }
+
+    match /requestChats/{requestId}/messages/{messageId} {
+      allow get, list: if chatParticipant(requestId)
+        && chatRental(requestId).status in ['accepted', 'completed'];
+
+      allow create: if chatParticipant(requestId)
+        && chatRental(requestId).status == 'accepted'
+        && request.resource.data.keys().hasOnly(['senderUid', 'senderName', 'body', 'createdAt'])
+        && request.resource.data.senderUid == request.auth.uid
+        && request.resource.data.senderName is string
+        && request.resource.data.senderName.size() <= 100
+        && request.resource.data.body is string
+        && request.resource.data.body.size() > 0
+        && request.resource.data.body.size() <= 1000
+        && request.resource.data.createdAt == request.time
+        && !request.resource.data.body.matches('(?i).*(https?://|www\\.|@|[a-z0-9-]+\\.(com|net|org|in|io|co|edu|me|app)|instagram|snapchat|whatsapp|telegram|discord|signal|[0-9]{8,}).*')
+        && !request.resource.data.body.matches('(?i).*[0-9][ .()-]*[0-9][ .()-]*[0-9][ .()-]*[0-9][ .()-]*[0-9][ .()-]*[0-9][ .()-]*[0-9][ .()-]*[0-9].*');
+
+      allow update, delete: if false;
+    }
+
+    match /users/{userId} {
+      allow read, create, update: if campusUser() && request.auth.uid == userId;
+      allow delete: if false;
+
+      match /favourites/{listingId} {
+        allow read, write: if campusUser() && request.auth.uid == userId;
+      }
+    }
+
+    match /feedback/{feedbackId} {
+      allow create: if request.resource.data.keys().hasOnly([
+          'ease', 'use', 'concerns', 'categories', 'missing', 'improve', 'createdAt', 'userUid'
+        ])
+        && request.resource.data.ease is string
+        && request.resource.data.use is string
+        && request.resource.data.concerns is string
+        && request.resource.data.concerns.size() <= 900
+        && request.resource.data.categories is list
+        && request.resource.data.categories.size() <= 8
+        && request.resource.data.missing is string
+        && request.resource.data.missing.size() <= 700
+        && request.resource.data.improve is string
+        && request.resource.data.improve.size() <= 700
+        && (!('userUid' in request.resource.data) || (signedIn() && request.resource.data.userUid == request.auth.uid));
+      allow read, update, delete: if false;
+    }
+  }
+}

@@ -1,0 +1,19 @@
+rules_version = '2';
+service firebase.storage {
+  match /b/{bucket}/o {
+    function campusUser() {
+      return request.auth != null
+        && request.auth.token.email_verified == true
+        && request.auth.token.campusAuthorized == true;
+    }
+
+    match /listing-images/{ownerUid}/{fileName} {
+      allow read: if campusUser();
+      allow create: if campusUser()
+        && request.auth.uid == ownerUid
+        && request.resource.size < 5 * 1024 * 1024
+        && request.resource.contentType.matches('image/(jpeg|png|webp)');
+      allow update, delete: if campusUser() && request.auth.uid == ownerUid;
+    }
+  }
+}
